@@ -199,7 +199,7 @@ def create_app(config=None):
             check_csrf()
             username = request.form.get("username", "").strip()
             password = request.form.get("password", "")
-            row = get_db().execute(
+            row = get_db().cursor().execute(
                 "SELECT password_hash FROM users WHERE username = ?",
                 (username,),
             ).fetchone()
@@ -236,10 +236,10 @@ def create_app(config=None):
             page = 1
         db = get_db()
         # `where` is one of the constant strings below, never user input
-        total = db.execute(
+        total = db.cursor().execute(
             f"SELECT COUNT(*) FROM emails WHERE {where}", params  # nosemgrep
         ).fetchone()[0]
-        emails = db.execute(
+        emails = db.cursor().execute(
             f"SELECT * FROM emails WHERE {where}"  # nosemgrep
             " ORDER BY sent_at DESC LIMIT ? OFFSET ?",
             (*params, PAGE_SIZE, (page - 1) * PAGE_SIZE),
@@ -265,14 +265,14 @@ def create_app(config=None):
         db = get_db()
         user = session["user"]
         # Access control: only sender or recipient may read (prevents IDOR)
-        email = db.execute(
+        email = db.cursor().execute(
             "SELECT * FROM emails WHERE id = ? AND (recipient = ? OR sender = ?)",
             (email_id, user, user),
         ).fetchone()
         if email is None:
             abort(404)
         if email["recipient"] == user and not email["is_read"]:
-            db.execute("UPDATE emails SET is_read = 1 WHERE id = ?",
+            db.cursor().execute("UPDATE emails SET is_read = 1 WHERE id = ?",
                        (email_id,))
             db.commit()
         return render_template("email.html", email=email)
@@ -286,12 +286,12 @@ def create_app(config=None):
             subject = request.form.get("subject", "").strip()[:200]
             body = request.form.get("body", "")[:10000]
             db = get_db()
-            exists = db.execute("SELECT 1 FROM users WHERE username = ?",
+            exists = db.cursor().execute("SELECT 1 FROM users WHERE username = ?",
                                 (to,)).fetchone()
             if not exists:
                 flash("Unknown recipient")
                 return render_template("compose.html"), 400
-            db.execute(
+            db.cursor().execute(
                 "INSERT INTO emails (sender, recipient, subject, body, sent_at)"
                 " VALUES (?, ?, ?, ?, ?)",
                 (session["user"], to, subject or "(no subject)", body,
@@ -316,7 +316,7 @@ def create_app(config=None):
 
     @app.route("/health")
     def health():
-        get_db().execute("SELECT 1")
+        get_db().cursor().execute("SELECT 1")
         return {"status": "ok"}
 
     @app.route("/metrics")

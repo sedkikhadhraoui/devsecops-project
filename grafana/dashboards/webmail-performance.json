@@ -719,7 +719,7 @@
       "targets": [
         {
           "queryType": "traceql",
-          "query": "{resource.service.name=\"webmail\"} | duration > 50ms",
+          "query": "{resource.service.name=\"webmail\" && duration > 50ms}",
           "limit": 20,
           "refId": "A",
           "datasource": {
