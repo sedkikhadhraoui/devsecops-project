@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Webmail{% block title %}{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <header>
+    <span class="brand">Webmail</span>
+    {% if session.user %}
+    <nav>
+      <a href="{{ url_for('inbox') }}">Inbox</a>
+      <a href="{{ url_for('sent') }}">Sent</a>
+      <a href="{{ url_for('compose') }}">Compose</a>
+      <form class="search" action="{{ url_for('search') }}" method="get">
+        <input name="q" placeholder="Search" value="{{ query or '' }}">
+      </form>
+      <form action="{{ url_for('logout') }}" method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button>Log out ({{ session.user }})</button>
+      </form>
+    </nav>
+    {% endif %}
+  </header>
+  <main>
+    {% for msg in get_flashed_messages() %}<p class="flash">{{ msg }}</p>{% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

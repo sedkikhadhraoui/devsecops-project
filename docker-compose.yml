@@ -1,25 +1,128 @@
-version: '3'
+# Common architecture: Webmail + metrics (Prometheus) + logs (Loki) +
+# traces (Tempo) + collectors (Alloy, exporters) + Grafana + alerting.
+# All ports are bound to 127.0.0.1 only.
+
+x-restart: &restart
+  restart: unless-stopped
 
 services:
-
+  # ------------------------------------------------------------ application
   webapp:
+    <<: *restart
     build: ./app
-    ports:
-      - "5000:5000"
+    image: webmail:local
+    ports: ["127.0.0.1:5000:5000"]
+    environment:
+      SECRET_KEY: ${SECRET_KEY:-change-me-in-prod}
+      OTEL_SERVICE_NAME: webmail
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://alloy:4318
+    volumes: [webmail-data:/data]
+    labels:
+      logs: "true"   # picked up by Alloy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
 
-  prometheus:
-    image: prom/prometheus
-    ports:
-      - "9090:9090"
+  # ------------------------------------------------------------ collectors
+  alloy:   # logs (Docker -> Loki) and traces (OTLP -> Tempo)
+    <<: *restart
+    image: grafana/alloy:v1.22.0
+    command: ["run", "--server.http.listen-addr=0.0.0.0:12345", "/etc/alloy/config.alloy"]
+    ports: ["127.0.0.1:12345:12345"]
     volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on: [loki, tempo]
+
+  node-exporter:   # host CPU / RAM / disk
+    <<: *restart
+    image: prom/node-exporter:v1.13.1
+
+  cadvisor:   # per-container CPU / RAM
+    <<: *restart
+    image: ghcr.io/google/cadvisor:v0.61.1
+    privileged: true
+    command: ["--docker_only=true", "--housekeeping_interval=5s"]
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+
+  blackbox:   # availability probes (HTTP uptime + response time)
+    <<: *restart
+    image: prom/blackbox-exporter:v0.29.1
+    volumes: [./blackbox/blackbox.yml:/etc/blackbox_exporter/config.yml:ro]
+
+  pushgateway:   # receives the security results of the CI pipeline
+    <<: *restart
+    image: prom/pushgateway:v1.11.5
+    ports: ["127.0.0.1:9091:9091"]
+
+  # ------------------------------------------------------------ storage
+  prometheus:
+    <<: *restart
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+      - --web.enable-remote-write-receiver   # span metrics from Tempo
+      - --enable-feature=exemplar-storage    # metric -> trace links
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    depends_on: [webapp, node-exporter, cadvisor, pushgateway, alertmanager]
+
+  loki:
+    <<: *restart
+    image: grafana/loki:3.7.11
+    command: ["-config.file=/etc/loki/config.yml"]
+    volumes:
+      - ./loki/config.yml:/etc/loki/config.yml:ro
+      - loki-data:/loki
+
+  tempo:
+    <<: *restart
+    image: grafana/tempo:2.10.10
+    command: ["-config.file=/etc/tempo/config.yml"]
+    volumes:
+      - ./tempo/config.yml:/etc/tempo/config.yml:ro
+      - tempo-data:/var/tempo
+
+  # ------------------------------------------------------------ alerting + UI
+  alertmanager:
+    <<: *restart
+    image: prom/alertmanager:v0.35.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    ports: ["127.0.0.1:9093:9093"]
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      # Real URL: put it in alertmanager/discord_webhook_url (git-ignored) and
+      # set DISCORD_WEBHOOK_FILE=./alertmanager/discord_webhook_url in .env
+      - ${DISCORD_WEBHOOK_FILE:-./alertmanager/discord_webhook_url.example}:/etc/alertmanager/discord_webhook_url:ro
 
   grafana:
-    image: grafana/grafana
-    ports:
-      - "3000:3000"
+    <<: *restart
+    image: grafana/grafana:13.3.2
+    ports: ["127.0.0.1:3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus, loki, tempo]
 
-  node-exporter:
-    image: prom/node-exporter
-    ports:
-      - "9100:9100"
+volumes:
+  webmail-data:
+  prometheus-data:
+  loki-data:
+  tempo-data:
+  grafana-data:

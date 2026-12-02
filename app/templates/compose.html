@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %} - Compose{% endblock %}
+{% block content %}
+<form class="card" method="post">
+  <h1>New message</h1>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <label>To <input name="to" value="{{ request.form.to or '' }}" required></label>
+  <label>Subject <input name="subject" maxlength="200" value="{{ request.form.subject or '' }}"></label>
+  <label>Message <textarea name="body" rows="10" maxlength="10000">{{ request.form.body or '' }}</textarea></label>
+  <button>Send</button>
+</form>
+{% endblock %}

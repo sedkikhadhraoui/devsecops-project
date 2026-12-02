@@ -1,0 +1,114 @@
+groups:
+  # ------------------------------------------------------------ availability
+  - name: availability
+    rules:
+      - alert: WebmailDown
+        expr: probe_success{job="blackbox"} == 0
+        for: 30s
+        labels: {severity: critical, category: availability}
+        annotations:
+          summary: Webmail is unreachable
+          description: The /health probe has been failing for 30s.
+
+      - alert: TargetDown
+        expr: up == 0
+        for: 1m
+        labels: {severity: warning, category: availability}
+        annotations:
+          summary: "Scrape target {{ $labels.job }} is down"
+          description: "{{ $labels.instance }} has not answered for 1 minute."
+
+  # ------------------------------------------------------------ performance
+  - name: performance
+    rules:
+      - record: webmail:request_latency_p95:5m
+        expr: histogram_quantile(0.95, sum by (le) (rate(app_request_duration_seconds_bucket[5m])))
+      - record: webmail:request_rate:1m
+        expr: sum(rate(app_requests_total[1m]))
+      - record: webmail:error_ratio:5m
+        expr: sum(rate(app_request_errors_total[5m])) / clamp_min(sum(rate(app_requests_total[5m])), 1e-9)
+
+      - alert: HighLatency
+        expr: webmail:request_latency_p95:5m > 0.5
+        for: 2m
+        labels: {severity: warning, category: performance}
+        annotations:
+          summary: Webmail p95 latency above 500 ms
+          description: "p95 latency is {{ $value | humanizeDuration }}."
+
+      - alert: HighErrorRate
+        expr: webmail:error_ratio:5m > 0.05
+        for: 2m
+        labels: {severity: critical, category: performance}
+        annotations:
+          summary: More than 5% of requests fail (HTTP 5xx)
+          description: "Error ratio is {{ $value | humanizePercentage }}."
+
+      - alert: HighContainerCPU
+        expr: sum by (name) (rate(container_cpu_usage_seconds_total{name=~".*webapp.*"}[1m])) > 0.8
+        for: 2m
+        labels: {severity: warning, category: performance}
+        annotations:
+          summary: Webmail container CPU above 80%
+          description: "CPU usage is {{ $value | humanizePercentage }} of one core."
+
+      - alert: HighHostMemory
+        expr: 1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes > 0.9
+        for: 5m
+        labels: {severity: warning, category: performance}
+        annotations:
+          summary: Host memory usage above 90%
+          description: "Memory usage is {{ $value | humanizePercentage }}."
+
+  # ------------------------------------------------------------ anomaly detection
+  # z-score of the request rate against its own 1h baseline
+  - name: anomalies
+    rules:
+      - record: webmail:request_rate:zscore
+        expr: |
+          (webmail:request_rate:1m - avg_over_time(webmail:request_rate:1m[1h]))
+          / clamp_min(stddev_over_time(webmail:request_rate:1m[1h]), 0.1)
+
+      - alert: TrafficAnomaly
+        expr: abs(webmail:request_rate:zscore) > 3
+        for: 2m
+        labels: {severity: warning, category: anomaly}
+        annotations:
+          summary: Unusual traffic on the Webmail
+          description: "Request rate is {{ $value | printf \"%.1f\" }} standard deviations from the last hour's baseline."
+
+      - alert: LatencyAnomaly
+        expr: |
+          webmail:request_latency_p95:5m
+          > 3 * avg_over_time(webmail:request_latency_p95:5m[1h])
+          and webmail:request_latency_p95:5m > 0.1
+        for: 2m
+        labels: {severity: warning, category: anomaly}
+        annotations:
+          summary: p95 latency is 3x its 1h baseline
+          description: "p95 latency is {{ $value | humanizeDuration }}."
+
+  # ------------------------------------------------------------ security
+  - name: security
+    rules:
+      - alert: BruteForceSuspected
+        expr: sum(increase(webmail_login_attempts_total{result="failure"}[1m])) > 10
+        labels: {severity: critical, category: security}
+        annotations:
+          summary: Possible brute-force attack on /login
+          description: "{{ $value | printf \"%.0f\" }} failed logins in the last minute."
+
+      - alert: SecurityPipelineBlocked
+        expr: max(security_pipeline_blocked) == 1
+        labels: {severity: critical, category: security}
+        annotations:
+          summary: The CI security gate blocked the last pipeline run
+          description: A scanner found vulnerabilities above the policy thresholds (see the Security dashboard).
+
+      - alert: ClientErrorSpike
+        expr: sum(rate(app_http_responses_total{status="4xx"}[2m])) > 5
+        for: 1m
+        labels: {severity: warning, category: security}
+        annotations:
+          summary: Spike of HTTP 4xx responses (scanning activity?)
+          description: "{{ $value | printf \"%.1f\" }} 4xx responses per second."

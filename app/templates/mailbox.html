@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %} - {{ folder }}{% endblock %}
+{% block content %}
+<h1>{{ folder }}{% if query %}: "{{ query }}"{% endif %}</h1>
+{% if emails %}
+<table>
+  <tr><th>{{ 'To' if folder == 'Sent' else 'From' }}</th><th>Subject</th><th>Date</th></tr>
+  {% for e in emails %}
+  <tr class="{{ '' if e.is_read or folder == 'Sent' else 'unread' }}">
+    <td>{{ e.recipient if folder == 'Sent' else e.sender }}</td>
+    <td><a href="{{ url_for('read_email', email_id=e.id) }}">{{ e.subject }}</a></td>
+    <td>{{ e.sent_at | int | datetime }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p>No messages.</p>
+{% endif %}
+{% endblock %}

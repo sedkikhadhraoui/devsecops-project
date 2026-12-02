@@ -1,0 +1,38 @@
+# Vulnerability management policy: automatic decision rules applied by
+# scripts/security_gate.py to the reports of every scanner.
+#
+# Every finding is normalised to one of: critical, high, medium, low, info.
+# For each tool and severity:
+#   0    -> any finding of this severity BLOCKS the pipeline
+#   N    -> blocks when there are more than N findings
+#   null -> never blocks (reported as a warning only)
+
+default:
+  critical: 0
+  high: 0
+  medium: null
+  low: null
+  info: null
+
+tools:
+  # Source code (Semgrep). ERROR -> high, WARNING -> medium, INFO -> low
+  sast: {}
+
+  # Leaked secrets (Gitleaks). Any secret is critical: always blocks.
+  secrets: {}
+
+  # Python dependencies (pip-audit). Known CVEs with a fix are high.
+  sca: {}
+
+  # Container image (Trivy, only vulnerabilities that have a fix).
+  image: {}
+
+  # Running application (OWASP ZAP baseline). Too many medium alerts block.
+  dast:
+    medium: 10
+
+# Severity mapping per tool (raw value -> normalised severity)
+severity_map:
+  sast:  {ERROR: high, WARNING: medium, INFO: low}
+  image: {CRITICAL: critical, HIGH: high, MEDIUM: medium, LOW: low, UNKNOWN: info}
+  dast:  {"3": high, "2": medium, "1": low, "0": info}

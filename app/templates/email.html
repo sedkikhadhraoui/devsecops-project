@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %} - {{ email.subject }}{% endblock %}
+{% block content %}
+<article class="card">
+  <h1>{{ email.subject }}</h1>
+  <p class="meta">From <b>{{ email.sender }}</b> to <b>{{ email.recipient }}</b> &middot; {{ email.sent_at | int | datetime }}</p>
+  <pre>{{ email.body }}</pre>
+</article>
+{% endblock %}

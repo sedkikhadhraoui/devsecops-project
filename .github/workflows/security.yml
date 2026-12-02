@@ -1,24 +1,165 @@
-name: Security Pipeline
+name: DevSecOps Pipeline
 
 on:
   push:
   pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: webmail:${{ github.sha }}
 
 jobs:
-  semgrep:
+  # ---------------------------------------------------------- unit tests
+  tests:
     runs-on: ubuntu-latest
-
     steps:
-    - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -r app/requirements-dev.txt
+      - run: python -m pytest -q app/tests --junitxml=reports/junit.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: report-tests, path: reports/}
 
-    - uses: returntocorp/semgrep-action@v1
-      with:
-        config: p/security-audit
-
-  gitleaks:
+  # ---------------------------------------------------------- SAST
+  sast:
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
+      security-events: write   # upload SARIF to the GitHub Security tab
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Semgrep scan
+        run: |
+          mkdir -p reports && chmod 777 reports
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep \
+            semgrep scan --metrics=off \
+              --config p/security-audit --config p/python \
+              --config p/flask --config p/owasp-top-ten \
+              --json-output=reports/semgrep.json \
+              --sarif-output=reports/semgrep.sarif
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always()
+        continue-on-error: true   # needs code scanning enabled on the repo
+        with: {sarif_file: reports/semgrep.sarif, category: semgrep}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: report-sast, path: reports/}
 
-      - uses: gitleaks/gitleaks-action@v2
+  # ---------------------------------------------------------- Secrets
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # full history, not only the last commit
+      - name: Gitleaks scan
+        # --log-opts=HEAD: history of the branch being built only (checkout
+        # fetches every branch; a demo branch must not fail main)
+        run: |
+          mkdir -p reports && chmod 777 reports
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1 \
+            git /repo --no-banner --redact --exit-code 0 --log-opts=HEAD \
+            --report-format json --report-path /repo/reports/gitleaks.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: report-secrets, path: reports/}
+
+  # ---------------------------------------------------------- SCA
+  sca:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: pip-audit
+        run: |
+          pip install pip-audit
+          mkdir -p reports && chmod 777 reports
+          pip-audit -r app/requirements.txt -f json -o reports/pip-audit.json || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: report-sca, path: reports/}
+
+  # ---------------------------------------------------------- Build + image scan
+  build:
+    runs-on: ubuntu-latest
+    needs: tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build -t "$IMAGE" app
+      - name: Trivy image scan
+        run: |
+          mkdir -p reports && chmod 777 reports
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/reports:/out" aquasec/trivy:0.77.0 image --quiet \
+            --ignore-unfixed --scanners vuln --format json \
+            -o /out/trivy.json "$IMAGE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: report-image, path: reports/}
+
+  # ---------------------------------------------------------- Policy decision
+  security-gate:
+    runs-on: ubuntu-latest
+    needs: [sast, secrets, sca, build]
+    if: always()
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {pattern: report-*, path: reports, merge-multiple: true}
+      - run: pip install pyyaml
+      - name: Apply security/policy.yml
+        run: python scripts/security_gate.py --reports reports --out gate --require sast,secrets,sca,image
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: security-gate, path: gate/}
+
+  # ---------------------------------------------------------- Deploy test env + DAST + load
+  deploy-dast:
+    runs-on: ubuntu-latest
+    needs: security-gate   # runs only when the gate passed
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start the full stack (test environment)
+        run: docker compose up -d --build --wait --wait-timeout 180
+      - name: OWASP ZAP baseline scan
+        run: |
+          mkdir -p reports && chmod 777 reports
+          docker run --rm --network host -v "$PWD/reports:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:2.17.1 zap-baseline.py \
+            -t http://localhost:5000/login -r zap.html -J zap.json -I
+      - name: k6 smoke load test (performance gate)
+        run: |
+          docker run --rm --network host -v "$PWD/load:/load" \
+            -e BASE_URL=http://localhost:5000 -e PROFILE=smoke \
+            grafana/k6:2.4.0 run --summary-export=/load/k6-summary.json /load/webmail.js
+      - name: DAST policy decision
+        run: |
+          pip install pyyaml
+          python scripts/security_gate.py --reports reports --out reports \
+            --only dast --require dast --stage deploy
+      - name: Collect logs
+        if: always()
+        run: docker compose logs --no-color > reports/compose.log 2>&1 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: report-dast
+          path: |
+            reports/
+            load/k6-summary.json
+      - name: Stop the stack
+        if: always()
+        run: docker compose down -v
