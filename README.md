@@ -6,6 +6,7 @@ tableaux de bord, alerting, test de charge) autour d'une application Webmail.
 
 Architecture, choix et résultats : **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 Déroulé de la démonstration : **[docs/DEMO.md](docs/DEMO.md)**.
+Présentation : **[docs/Presentation-DevSecOps.pptx](docs/Presentation-DevSecOps.pptx)** · Guide de chaque fichier : **[docs/Guide-du-projet.pdf](docs/Guide-du-projet.pdf)**.
 
 ## Démarrage rapide
 
