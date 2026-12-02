@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %} - {{ folder }}{% endblock %}
 {% block content %}
-<h1>{{ folder }}{% if query %}: "{{ query }}"{% endif %}</h1>
+<h1>{{ folder }}{% if query %}: "{{ query }}"{% endif %} <small class="meta">({{ total }})</small></h1>
 {% if emails %}
 <table>
   <tr><th>{{ 'To' if folder == 'Sent' else 'From' }}</th><th>Subject</th><th>Date</th></tr>
@@ -13,6 +13,14 @@
   </tr>
   {% endfor %}
 </table>
+{% if pages > 1 %}
+{% set qs = '&q=' ~ (query | urlencode) if query else '' %}
+<p class="pager">
+  {% if page > 1 %}<a href="?page={{ page - 1 }}{{ qs }}">&larr; Newer</a>{% endif %}
+  <span>Page {{ page }} / {{ pages }}</span>
+  {% if page < pages %}<a href="?page={{ page + 1 }}{{ qs }}">Older &rarr;</a>{% endif %}
+</p>
+{% endif %}
 {% else %}
 <p>No messages.</p>
 {% endif %}

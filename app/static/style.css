@@ -18,3 +18,4 @@ tr.unread td { font-weight: 700; }
 .flash { background: #fff4d6; padding: .5rem 1rem; border-radius: 6px; }
 .meta { color: #5b6475; }
 pre { white-space: pre-wrap; font: inherit; }
+.pager { display: flex; gap: 1rem; justify-content: center; margin-top: 1rem; }

@@ -88,3 +88,17 @@ def test_backslash_redirect_blocked(client):
                     data={"username": "alice", "password": "alice-demo",
                           "csrf_token": csrf(client)})
     assert r.location.endswith("/inbox")
+
+
+def test_inbox_is_paginated(client):
+    login(client, "bob", "bob-demo")
+    for i in range(60):
+        client.post("/compose", data={"to": "alice", "subject": f"m{i}",
+                                      "body": "x", "csrf_token": "tok"})
+    client.post("/logout", data={"csrf_token": "tok"})
+    login(client)
+    page1 = client.get("/inbox").data
+    assert page1.count(b'href="/email/') == 50 and b"Page 1 / 2" in page1
+    page2 = client.get("/inbox?page=2").data
+    assert page2.count(b'href="/email/') == 11
+    assert client.get("/inbox?page=abc").status_code == 200

@@ -214,7 +214,7 @@ grafana/                sources de données + tableaux de bord provisionnés
 
 | Contrôle | Résultat |
 |---|---|
-| Tests pytest | 13/13 réussis |
+| Tests pytest | 14/14 réussis |
 | Semgrep | 0 vulnérabilité |
 | Gitleaks | 0 secret |
 | pip-audit | 0 vulnérabilité |
@@ -224,3 +224,19 @@ grafana/                sources de données + tableaux de bord provisionnés
 | Injection d'une commande OS (`/ping`) | **2 findings high → pipeline BLOQUÉE** |
 | Ajout d'un jeton GitHub en dur | **Gitleaks `github-pat` (critical) → BLOQUÉE** |
 | Attaque par force brute simulée | Alerte `BruteForceSuspected` déclenchée et routée vers Discord |
+| Pipeline GitHub sur la branche vulnérable (run 46922161362) | `security-gate` en échec, `deploy-dast` **non exécuté** |
+
+### Scénario 3 : ce que le test de charge a révélé
+
+Profil `load` de k6 : 50 utilisateurs virtuels pendant 6 minutes, même base de
+données à chaque essai.
+
+| Essai | p95 | Moyenne | Erreurs | Débit | CPU max | Constat |
+|---|---|---|---|---|---|---|
+| 1 | 2,10 s | 403 ms | 0 % | 39 req/s | 1,67 cœur | `/inbox`, `/sent`, `/search` affichaient tous les emails (600+ par boîte) |
+| 2 (pagination + index) | 72 ms | 33 ms | 0,12 % | 70 req/s | 1,02 cœur | HTTP 500 : `sqlite3.OperationalError: database is locked` (vu dans Loki, relié à la trace) |
+| 3 (SQLite en mode WAL) | **71 ms** | **14 ms** | **0 %** | **73,5 req/s** | 1,04 cœur | seuils k6 respectés, aucun log d'erreur |
+
+Les deux problèmes ont été trouvés grâce à la plateforme : les tableaux de bord
+pour la latence par endpoint et le CPU, puis les logs et les traces pour
+l'erreur SQLite. Ils ont été corrigés et vérifiés en relançant le même test.

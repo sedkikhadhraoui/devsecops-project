@@ -33,6 +33,8 @@ DEMO_USERS = {
     "bob": os.environ.get("BOB_PASSWORD", "bob-demo"),
 }
 
+PAGE_SIZE = 50
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY,
@@ -48,19 +50,25 @@ CREATE TABLE IF NOT EXISTS emails (
     sent_at REAL NOT NULL,
     is_read INTEGER NOT NULL DEFAULT 0
 );
+CREATE INDEX IF NOT EXISTS idx_emails_recipient ON emails (recipient, sent_at);
+CREATE INDEX IF NOT EXISTS idx_emails_sender ON emails (sender, sent_at);
 """
 
 
 # ------------------------------------------------------------------ database
 def get_db():
     if "db" not in g:
-        g.db = sqlite3.connect(g.db_path)
+        # Wait up to 15 s for the write lock instead of failing after 5 s
+        g.db = sqlite3.connect(g.db_path, timeout=15)
         g.db.row_factory = sqlite3.Row
     return g.db
 
 
 def init_db(db_path):
     conn = sqlite3.connect(db_path)
+    # WAL: readers never block on the writer (found by the k6 load test:
+    # "database is locked" errors with 50 concurrent users)
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
     if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
         for name, pwd in DEMO_USERS.items():
@@ -220,23 +228,36 @@ def create_app(config=None):
         tm.ACTIVE_SESSIONS.dec()
         return redirect(url_for("login"))
 
+    def mailbox(where, params, folder, query=None):
+        """Render one page of a folder (pagination keeps latency flat)."""
+        try:
+            page = max(1, int(request.args.get("page", 1)))
+        except ValueError:
+            page = 1
+        db = get_db()
+        # `where` is one of the constant strings below, never user input
+        total = db.execute(
+            f"SELECT COUNT(*) FROM emails WHERE {where}", params  # nosemgrep
+        ).fetchone()[0]
+        emails = db.execute(
+            f"SELECT * FROM emails WHERE {where}"  # nosemgrep
+            " ORDER BY sent_at DESC LIMIT ? OFFSET ?",
+            (*params, PAGE_SIZE, (page - 1) * PAGE_SIZE),
+        ).fetchall()
+        pages = max(1, -(-total // PAGE_SIZE))
+        return render_template("mailbox.html", emails=emails, folder=folder,
+                               query=query, page=page, pages=pages,
+                               total=total)
+
     @app.route("/inbox")
     @login_required
     def inbox():
-        emails = get_db().execute(
-            "SELECT * FROM emails WHERE recipient = ? ORDER BY sent_at DESC",
-            (session["user"],),
-        ).fetchall()
-        return render_template("mailbox.html", emails=emails, folder="Inbox")
+        return mailbox("recipient = ?", (session["user"],), "Inbox")
 
     @app.route("/sent")
     @login_required
     def sent():
-        emails = get_db().execute(
-            "SELECT * FROM emails WHERE sender = ? ORDER BY sent_at DESC",
-            (session["user"],),
-        ).fetchall()
-        return render_template("mailbox.html", emails=emails, folder="Sent")
+        return mailbox("sender = ?", (session["user"],), "Sent")
 
     @app.route("/email/<int:email_id>")
     @login_required
@@ -290,13 +311,8 @@ def create_app(config=None):
         q = request.args.get("q", "")[:100]
         tm.SEARCHES.inc()
         like = f"%{q}%"
-        emails = get_db().execute(
-            "SELECT * FROM emails WHERE recipient = ? AND"
-            " (subject LIKE ? OR body LIKE ?) ORDER BY sent_at DESC",
-            (session["user"], like, like),
-        ).fetchall()
-        return render_template("mailbox.html", emails=emails,
-                               folder="Search", query=q)
+        return mailbox("recipient = ? AND (subject LIKE ? OR body LIKE ?)",
+                       (session["user"], like, like), "Search", q)
 
     @app.route("/health")
     def health():
