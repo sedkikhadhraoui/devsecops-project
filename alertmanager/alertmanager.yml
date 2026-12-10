@@ -3,11 +3,11 @@ route:
   group_by: [alertname, severity]
   group_wait: 10s
   group_interval: 1m
-  repeat_interval: 4h
+  repeat_interval: 12h      # remind at most twice a day for an alert that stays on
   routes:
     - matchers: [severity="critical"]
       receiver: discord
-      repeat_interval: 30m
+      repeat_interval: 2h
 
 receivers:
   - name: discord

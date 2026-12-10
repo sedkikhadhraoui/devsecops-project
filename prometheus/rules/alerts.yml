@@ -70,7 +70,11 @@ groups:
           / clamp_min(stddev_over_time(webmail:request_rate:1m[1h]), 0.1)
 
       - alert: TrafficAnomaly
-        expr: abs(webmail:request_rate:zscore) > 3
+        # Only real spikes (> 2 req/s): one person browsing an idle app is
+        # not an anomaly, it was sending notifications for nothing
+        expr: |
+          webmail:request_rate:zscore > 3
+          and webmail:request_rate:1m > 2
         for: 2m
         labels: {severity: warning, category: anomaly}
         annotations:
@@ -99,7 +103,11 @@ groups:
           description: "{{ $value | printf \"%.0f\" }} failed logins in the last minute."
 
       - alert: SecurityPipelineBlocked
-        expr: max(security_pipeline_blocked) == 1
+        # Only for a recent result (< 1 h): a stale "blocked" value kept in the
+        # Pushgateway must not keep re-sending the alert
+        expr: |
+          max(security_pipeline_blocked) == 1
+          and on() (time() - max(security_pipeline_last_run_timestamp_seconds)) < 3600
         labels: {severity: critical, category: security}
         annotations:
           summary: The CI security gate blocked the last pipeline run
